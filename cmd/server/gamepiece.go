@@ -3,16 +3,16 @@ package main
 import "fmt"
 
 type gamepiece interface {
-	draw(gameboard)
 	getColor() color
-	getCardinalDirection() string
 	getDirection() direction
 	getKind() string
 	getPosition() position
 	getSymbol() rune
+	getCollision(*gameBoard, int, int) []int
 	isStopped() bool
 	move(int, int)
 	setDirection(direction)
+	update(*gameBoard) []int
 }
 
 type direction struct {
@@ -35,23 +35,32 @@ type pieceBase struct {
 	dir    direction
 }
 
-func (g pieceBase) getColor() color {
-	return g.color
+func (g pieceBase) getCollision(gameboard *gameBoard, id, victimID int) []int {
+	if gameboard.getGamepiece(id) == nil {
+		fmt.Println("[INFO] collision id==nil")
+		return nil
+	}
+	if gameboard.getGamepiece(victimID) == nil {
+		fmt.Println("[INFO] collision victimID==nil")
+		return nil
+	}
+	if gameboard.getGamepiece(id).getColor() == gameboard.getGamepiece(victimID).getColor() {
+		fmt.Printf("[INFO] Collision same color, %d and %d.\n", id, victimID)
+		return nil
+	}
+	collisions := []int{}
+	m, n := gameboard.rules.onCollision(id, victimID)
+	if m {
+		collisions = append(collisions, id)
+	}
+	if n {
+		collisions = append(collisions, victimID)
+	}
+	return collisions
 }
 
-func (g pieceBase) getCardinalDirection() string {
-	switch g.dir {
-	case direction{0, 1}:
-		return "north"
-	case direction{1, 0}:
-		return "east"
-	case direction{0, -1}:
-		return "south"
-	case direction{-1, 0}:
-		return "west"
-	default:
-		return "TODO"
-	}
+func (g pieceBase) getColor() color {
+	return g.color
 }
 
 func (g pieceBase) getDirection() direction {
@@ -99,7 +108,6 @@ var _ gamepiece = (*biplane)(nil)
 
 type biplane struct {
 	*pieceBase
-	rules biplaneRules
 }
 
 func newBiplane(c createGamepiece) *biplane {
@@ -112,43 +120,64 @@ func newBiplane(c createGamepiece) *biplane {
 			symbol: 'X',
 			cur:    c.Position,
 		},
-		rules: biplaneRules{},
 	}
 }
 
-func (b *biplane) draw(gameboard gameboard) {
+func (b *biplane) update(gameboard *gameBoard) []int {
 	board := gameboard.getBoard()
-	dim := gameboard.getDimension()
-	pos := b.rules.calculateTarget(b.cur, b.dir, &dim)
-	victimID, collided := b.rules.hasCollision(board, pos, b.id)
-	if collided {
-		m, n := b.rules.onCollision(b.id, victimID)
-		if m {
-			gameboard.unregister(b.id)
+	pos := gameboard.rules.calculateTarget(b.cur, b.dir, gameboard.getDimension())
+	if gameboard.rules.boundsCheck(pos, gameboard.getDimension()) {
+		//		victimID, collided := b.rules.hasCollision(board, pos, b.id)
+		//		if collided {
+		//			return b.getCollision(b.id, victimID)
+		//		}
+		victimID, collided := gameboard.rules.hasCollision(board, pos, b.id)
+		if collided {
+			if gameboard.getGamepiece(b.id) == nil {
+				fmt.Println("[INFO] collision b.id==nil")
+				return nil
+			}
+			if gameboard.getGamepiece(victimID) == nil {
+				fmt.Println("[INFO] collision victimID==nil")
+				return nil
+			}
+			if gameboard.getGamepiece(b.id).getColor() == gameboard.getGamepiece(victimID).getColor() {
+				fmt.Printf("[INFO] Collision same color, %d and %d.\n", b.id, victimID)
+				return nil
+			}
+			collisions := []int{}
+			m, n := gameboard.rules.onCollision(b.id, victimID)
+			if m {
+				collisions = append(collisions, b.id)
+			}
+			if n {
+				collisions = append(collisions, victimID)
+			}
+			return collisions
 		}
-		if n {
-			gameboard.unregister(victimID)
-		}
-		return
-	}
 
-	board[b.cur.row][b.cur.col] = 0
-	b.prev.row = b.cur.row
-	b.prev.col = b.cur.col
-	b.cur.row = pos.row
-	b.cur.col = pos.col
-	board[b.cur.row][b.cur.col] = b.id
-	fmt.Fprintf(mw, "[INFO] Moved piece %d %#v\n", b.id, pos)
+		board[b.cur.row][b.cur.col] = 0
+		b.prev.row = b.cur.row
+		b.prev.col = b.cur.col
+		b.cur.row = pos.row
+		b.cur.col = pos.col
+		board[b.cur.row][b.cur.col] = b.id
+	}
+	return nil
 }
 
+// Compile-time assertion, ensure that *bullet implements gamepiece without constructing
+// a value (no allocation).  Checks method-set compatibililty for *bullet.
+// var _ Interface = (*T)(nil)
 var _ gamepiece = (*bullet)(nil)
 
 type bullet struct {
 	*pieceBase
-	rules bulletRules
 }
 
 func newBullet(c createGamepiece) *bullet {
+	// Padding for the bullet so it's not created on top
+	// of the game piece.
 	if c.Direction.x > 0 {
 		c.Position.col += 4
 	}
@@ -161,10 +190,6 @@ func newBullet(c createGamepiece) *bullet {
 	if c.Direction.y < 0 {
 		c.Position.row -= 2
 	}
-	//	if c.position.row >= c.dimension.rows ||
-	//		c.position.col >= c.dimension.cols {
-	//		return nil
-	//	}
 	b := &bullet{
 		pieceBase: &pieceBase{
 			id:     c.Id,
@@ -177,10 +202,6 @@ func newBullet(c createGamepiece) *bullet {
 				y: c.Direction.y,
 			},
 		},
-		rules: bulletRules{},
-	}
-	if !b.rules.boundsCheck(c.Position, c.Dimension) {
-		return nil
 	}
 	return b
 }
@@ -195,7 +216,7 @@ func increaseMagnitude(n int) int {
 	return n
 }
 
-func (b *bullet) draw(gameboard gameboard) {
+func (b *bullet) update(gameboard *gameBoard) []int {
 	board := gameboard.getBoard()
 
 	b.prev.row = b.cur.row
@@ -207,19 +228,32 @@ func (b *bullet) draw(gameboard gameboard) {
 	destCol := b.cur.col + increaseMagnitude(b.dir.x)
 	pos := position{destRow, destCol}
 
-	if b.rules.boundsCheck(pos, gameboard.getDimension()) {
-		victimID, collided := b.rules.hasCollision(board, pos, b.id)
+	collisions := []int{}
+	if gameboard.rules.boundsCheck(pos, gameboard.getDimension()) {
+		victimID, collided := gameboard.rules.hasCollision(board, pos, b.id)
 		// if cell != 0 && cell != b.id {
 		if collided {
+			if gameboard.getGamepiece(b.id) == nil {
+				fmt.Println("[INFO] collision b.id==nil")
+				return nil
+			}
+			if gameboard.getGamepiece(victimID) == nil {
+				fmt.Println("[INFO] collision victimID==nil")
+				return nil
+			}
+			if gameboard.getGamepiece(b.id).getColor() == gameboard.getGamepiece(victimID).getColor() {
+				fmt.Printf("[INFO] Collision same color, %d and %d.\n", b.id, victimID)
+				return nil
+			}
 			// Remove the hit piece.
-			m, n := b.rules.onCollision(b.id, victimID)
+			m, n := gameboard.rules.onCollision(b.id, victimID)
 			if m {
-				gameboard.unregister(b.id)
+				collisions = append(collisions, b.id)
 			}
 			if n {
-				gameboard.unregister(victimID)
+				collisions = append(collisions, victimID)
 			}
-			return
+			return collisions
 		}
 
 		// Move the bullet.
@@ -233,8 +267,7 @@ func (b *bullet) draw(gameboard gameboard) {
 		// Out of bounds: Clear both old and current positions.
 		board[b.prev.row][b.prev.col] = 0
 		board[b.cur.row][b.cur.col] = 0
-		// Unregister the bullet.
-		gameboard.unregister(b.id)
-		return
+		return append(collisions, b.id)
 	}
+	return nil
 }
